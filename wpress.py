@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import binascii
 import os
 import os.path
 import sys
@@ -8,21 +9,23 @@ import sys
 filename_size = 255
 content_size = 14
 mtime_size = 12
-prefix_size = 4096
-header_size = filename_size + content_size + mtime_size + prefix_size
+prefix_size = 4088
+crc_size = 8
+header_size = filename_size + content_size + mtime_size + prefix_size + crc_size
 
 nul = b'\x00'
 eof_block = header_size * nul
 
 def decode_header(block):
     offset = 0
-    path = block[offset:filename_size].rstrip(nul).decode('utf8')
+    path = block[offset:offset + filename_size].rstrip(nul).decode('utf8')
 
     offset += filename_size
     size = int(block[offset:offset + content_size].rstrip(nul))
 
     offset += content_size
-    mtime = int(block[offset:offset + mtime_size].rstrip(nul))
+    mtime = block[offset:offset + mtime_size].rstrip(nul)
+    mtime = int(mtime) if mtime else 0
 
     offset += mtime_size
     prefix = block[offset:offset + prefix_size].rstrip(nul).decode('utf8')
@@ -39,10 +42,14 @@ def encode_header(path):
     prefix = os.path.dirname(path).encode('utf8') or b'.'
     fname = os.path.basename(path).encode('utf8')
 
+    with open(path, 'rb') as f:
+        crc = ('%08x' % (binascii.crc32(f.read()) & 0xffffffff)).encode('utf8')
+
     header = fname + (filename_size - len(fname)) * nul
     header += size + (content_size - len(size)) * nul
     header += mtime + (mtime_size - len(mtime)) * nul
     header += prefix + (prefix_size - len(prefix)) * nul
+    header += crc
     assert len(header) == header_size
     return header
 
@@ -51,7 +58,9 @@ def decode(archive):
         while 1:
             block = f.read(header_size)
             assert len(block) == header_size, 'Error, short read, file possibly truncated'
-            if block == eof_block:
+            # newer archives put a size and a crc in the final block, so it
+            # is no longer all-nul -- an empty filename is what marks the end
+            if block[:filename_size] == filename_size * nul:
                 break
 
             path, size, mtime = decode_header(block)
